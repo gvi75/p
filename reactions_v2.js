@@ -5,127 +5,11 @@
     window.__lampaReactionsBadgesLoaded = true;
 
     const cache = {};
-    const userReactionCache = {};
     let enrichTimer = null;
 
     const POSITIVE_TYPES = ['fire', 'nice', 'think'];
     const NEGATIVE_TYPES = ['bore', 'shit'];
     const ALL_REACTION_TYPES = POSITIVE_TYPES.concat(NEGATIVE_TYPES);
-    const STORAGE_USER_REACTIONS_KEY = 'lampa_user_reactions_v1';
-
-    function loadPersistedUserReactions() {
-        try {
-            const raw = window.localStorage
-                ? window.localStorage.getItem(STORAGE_USER_REACTIONS_KEY)
-                : null;
-            if (raw) {
-                const parsed = JSON.parse(raw);
-                if (parsed && typeof parsed === 'object') {
-                    Object.keys(parsed).forEach(function (k) {
-                        if (ALL_REACTION_TYPES.indexOf(parsed[k]) !== -1) {
-                            userReactionCache[k] = parsed[k];
-                        }
-                    });
-                }
-            }
-        } catch (_) {}
-    }
-
-    function persistUserReaction(key, type) {
-        if (!key || ALL_REACTION_TYPES.indexOf(type) === -1) return;
-        userReactionCache[key] = type;
-        try {
-            if (window.localStorage) {
-                window.localStorage.setItem(STORAGE_USER_REACTIONS_KEY, JSON.stringify(userReactionCache));
-            }
-        } catch (_) {}
-    }
-
-    function normalizeReactionType(val) {
-        if (!val) return null;
-        if (typeof val === 'string') {
-            const lower = val.trim().toLowerCase();
-            return ALL_REACTION_TYPES.indexOf(lower) !== -1 ? lower : null;
-        }
-        if (typeof val === 'object') {
-            return (
-                normalizeReactionType(val.type) ||
-                normalizeReactionType(val.reaction) ||
-                normalizeReactionType(val.name) ||
-                normalizeReactionType(val.id)
-            );
-        }
-        return null;
-    }
-
-    function findReactionInObject(obj, depth) {
-        if (!obj || typeof obj !== 'object' || depth > 3) return null;
-
-        const directKeys = ['user_reaction', 'my_reaction', 'reaction', 'reacted', 'selected_reaction'];
-        for (let i = 0; i < directKeys.length; i++) {
-            const found = normalizeReactionType(obj[directKeys[i]]);
-            if (found) return found;
-        }
-
-        if (Array.isArray(obj.reactions)) {
-            for (let i = 0; i < obj.reactions.length; i++) {
-                const item = obj.reactions[i];
-                if (item && (item.active || item.selected || item.user || item.my || item.checked)) {
-                    const found = normalizeReactionType(item);
-                    if (found) return found;
-                }
-            }
-        }
-
-        return null;
-    }
-
-    function detectUserReactionGroup(card, data, method) {
-        const key = data && data.id ? method + '_' + data.id : null;
-
-        if (key && userReactionCache[key]) {
-            const cachedType = userReactionCache[key];
-            if (POSITIVE_TYPES.indexOf(cachedType) !== -1) return 'like';
-            if (NEGATIVE_TYPES.indexOf(cachedType) !== -1) return 'dislike';
-        }
-
-        const fromData = findReactionInObject(data, 0);
-        if (fromData) {
-            if (key) persistUserReaction(key, fromData);
-            if (POSITIVE_TYPES.indexOf(fromData) !== -1) return 'like';
-            if (NEGATIVE_TYPES.indexOf(fromData) !== -1) return 'dislike';
-        }
-
-        if (key) {
-            try {
-                if (window.Lampa && Lampa.Storage && typeof Lampa.Storage.get === 'function') {
-                    const stored = Lampa.Storage.get('reaction_' + key) || Lampa.Storage.get('reactions_' + key);
-                    const fromStorage = normalizeReactionType(stored);
-                    if (fromStorage) {
-                        persistUserReaction(key, fromStorage);
-                        if (POSITIVE_TYPES.indexOf(fromStorage) !== -1) return 'like';
-                        if (NEGATIVE_TYPES.indexOf(fromStorage) !== -1) return 'dislike';
-                    }
-                }
-            } catch (_) {}
-
-            try {
-                if (window.localStorage) {
-                    const lsVal =
-                        window.localStorage.getItem('reaction_' + key) ||
-                        window.localStorage.getItem('reactions_' + key);
-                    const fromLs = normalizeReactionType(lsVal);
-                    if (fromLs) {
-                        persistUserReaction(key, fromLs);
-                        if (POSITIVE_TYPES.indexOf(fromLs) !== -1) return 'like';
-                        if (NEGATIVE_TYPES.indexOf(fromLs) !== -1) return 'dislike';
-                    }
-                }
-            } catch (_) {}
-        }
-
-        return null;
-    }
 
     function getCardData(el) {
         if (!el) return null;
@@ -173,6 +57,74 @@
         return { likes: likes, dislikes: dislikes };
     }
 
+    function readMineReactionsMap() {
+        let raw = null;
+        try {
+            if (window.Lampa && Lampa.Storage && typeof Lampa.Storage.get === 'function') {
+                raw = Lampa.Storage.get('mine_reactions');
+            }
+        } catch (_) {}
+
+        if (!raw) {
+            try {
+                if (window.localStorage) {
+                    raw = window.localStorage.getItem('mine_reactions');
+                }
+            } catch (_) {}
+        }
+
+        if (!raw) return {};
+
+        if (typeof raw === 'string') {
+            try {
+                raw = JSON.parse(raw);
+            } catch (_) {
+                return {};
+            }
+        }
+
+        return raw && typeof raw === 'object' ? raw : {};
+    }
+
+    function extractReactionType(entry) {
+        if (!entry) return null;
+        if (typeof entry === 'string') {
+            const lower = entry.trim().toLowerCase();
+            return ALL_REACTION_TYPES.indexOf(lower) !== -1 ? lower : null;
+        }
+        if (typeof entry === 'object') {
+            const candidate = entry.type || entry.reaction || entry.name || entry.id;
+            if (typeof candidate === 'string') {
+                const lower = candidate.trim().toLowerCase();
+                return ALL_REACTION_TYPES.indexOf(lower) !== -1 ? lower : null;
+            }
+        }
+        return null;
+    }
+
+    function detectUserReactionGroup(method, id) {
+        if (!id) return null;
+
+        const map = readMineReactionsMap();
+        const key = method + '_' + id;
+        const list = map[key] || map[String(id)];
+
+        if (!Array.isArray(list) || !list.length) return null;
+
+        let group = null;
+        for (let i = 0; i < list.length; i++) {
+            const rType = extractReactionType(list[i]);
+            if (!rType) continue;
+            if (POSITIVE_TYPES.indexOf(rType) !== -1) {
+                group = 'like';
+            } else if (NEGATIVE_TYPES.indexOf(rType) !== -1 && !group) {
+                group = 'dislike';
+            }
+        }
+
+        return group;
+    }
+
     async function fetchCardTotals(method, id) {
         const key = method + '_' + id;
         if (Object.prototype.hasOwnProperty.call(cache, key)) {
@@ -202,18 +154,16 @@
         return fallback;
     }
 
-    function applyBadgeHighlight(badgeEl, isHighlighted, baseBg, highlightBg, glowColor) {
+    function styleBadge(badgeEl, isActive, normalBg, activeBg, glowColor) {
         if (!badgeEl) return;
-        if (isHighlighted) {
-            badgeEl.style.background = highlightBg;
-            badgeEl.style.border = '2px solid #fff';
-            badgeEl.style.boxShadow = '0 0 10px ' + glowColor;
-            badgeEl.style.transform = 'scale(1.04)';
+        if (isActive) {
+            badgeEl.style.background = activeBg;
+            badgeEl.style.border = '2px solid #ffffff';
+            badgeEl.style.boxShadow = '0 0 12px ' + glowColor;
         } else {
-            badgeEl.style.background = baseBg;
+            badgeEl.style.background = normalBg;
             badgeEl.style.border = 'none';
             badgeEl.style.boxShadow = 'none';
-            badgeEl.style.transform = 'none';
         }
     }
 
@@ -241,7 +191,6 @@
             likeBadge.style.gap = '4px';
             likeBadge.style.padding = '6px 11px';
             likeBadge.style.borderRadius = '6px';
-            likeBadge.style.background = 'rgba(20, 120, 55, 0.88)';
             likeBadge.style.color = '#fff';
             likeBadge.style.fontSize = '17px';
             likeBadge.style.fontWeight = '700';
@@ -254,7 +203,6 @@
             dislikeBadge.style.gap = '4px';
             dislikeBadge.style.padding = '6px 11px';
             dislikeBadge.style.borderRadius = '6px';
-            dislikeBadge.style.background = 'rgba(145, 35, 35, 0.88)';
             dislikeBadge.style.color = '#fff';
             dislikeBadge.style.fontSize = '17px';
             dislikeBadge.style.fontWeight = '700';
@@ -276,98 +224,24 @@
 
         if (likeEl) {
             likeEl.textContent = '👍 ' + formatCount(totals.likes);
-            applyBadgeHighlight(
+            styleBadge(
                 likeEl,
                 userGroup === 'like',
                 'rgba(20, 120, 55, 0.88)',
                 'rgba(34, 197, 94, 0.98)',
-                'rgba(74, 222, 128, 0.85)'
+                'rgba(74, 222, 128, 0.9)'
             );
         }
+
         if (dislikeEl) {
             dislikeEl.textContent = '👎 ' + formatCount(totals.dislikes);
-            applyBadgeHighlight(
+            styleBadge(
                 dislikeEl,
                 userGroup === 'dislike',
                 'rgba(145, 35, 35, 0.88)',
                 'rgba(239, 68, 68, 0.98)',
-                'rgba(248, 113, 113, 0.85)'
+                'rgba(248, 113, 113, 0.9)'
             );
-        }
-    }
-
-    function extractActiveCardIdFromPage() {
-        try {
-            const href = String(window.location.href || '');
-            const matchId = href.match(/[?&]id=(\d+)/i);
-            const matchType = href.match(/[?&](?:media_type|type)=(movie|tv)/i);
-            if (matchId && matchId[1]) {
-                const method = matchType && matchType[1] ? matchType[1].toLowerCase() : 'movie';
-                return method + '_' + matchId[1];
-            }
-            if (window.Lampa && Lampa.Activity && typeof Lampa.Activity.active === 'function') {
-                const act = Lampa.Activity.active();
-                if (act && act.movie && act.movie.id) {
-                    const m = act.movie.media_type === 'tv' || act.movie.name ? 'tv' : 'movie';
-                    return m + '_' + act.movie.id;
-                }
-            }
-        } catch (_) {}
-        return null;
-    }
-
-    function bindReactionSelectionCapture() {
-        if (window.__lampaUserReactionCaptureBound) return;
-        window.__lampaUserReactionCaptureBound = true;
-
-        const handler = function (e) {
-            const target = e.target instanceof HTMLElement ? e.target : null;
-            if (!target) return;
-
-            const candidate = target.closest('[data-type], [data-reaction], [class*="reaction"], .selector__item, .selectbox__item');
-            if (!candidate) return;
-
-            const rawAttr =
-                candidate.getAttribute('data-type') ||
-                candidate.getAttribute('data-reaction') ||
-                '';
-
-            let detected = normalizeReactionType(rawAttr);
-            if (!detected) {
-                const cls = String(candidate.className || '').toLowerCase();
-                for (let i = 0; i < ALL_REACTION_TYPES.length; i++) {
-                    if (cls.indexOf(ALL_REACTION_TYPES[i]) !== -1) {
-                        detected = ALL_REACTION_TYPES[i];
-                        break;
-                    }
-                }
-            }
-
-            if (!detected) return;
-
-            const key = extractActiveCardIdFromPage();
-            if (key) {
-                persistUserReaction(key, detected);
-                refreshBadgesForKey(key);
-            }
-        };
-
-        document.addEventListener('click', handler, true);
-        document.addEventListener('hover:enter', handler, true);
-    }
-
-    function refreshBadgesForKey(targetKey) {
-        const cards = Array.from(document.querySelectorAll('.card'));
-        for (let i = 0; i < cards.length; i++) {
-            const card = cards[i];
-            const data = getCardData(card);
-            if (!data || !data.id) continue;
-            const method = getMethod(data);
-            if (method + '_' + data.id !== targetKey) continue;
-
-            const totals = cache[targetKey] || { likes: 0, dislikes: 0 };
-            const userGroup = detectUserReactionGroup(card, data, method);
-            ensurePosterBadges(card, totals, userGroup);
         }
     }
 
@@ -392,7 +266,7 @@
 
             const method = getMethod(data);
             const totals = await fetchCardTotals(method, data.id);
-            const userGroup = detectUserReactionGroup(card, data, method);
+            const userGroup = detectUserReactionGroup(method, data.id);
             ensurePosterBadges(card, totals, userGroup);
         });
     }
@@ -412,8 +286,6 @@
     }
 
     function init() {
-        loadPersistedUserReactions();
-        bindReactionSelectionCapture();
         schedulePosterEnrich();
 
         if (!window.__lampaReactionsBadgesObserver) {
